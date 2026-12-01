@@ -31,30 +31,43 @@ class SnapClient:
         """Return the snap client."""
         return snap.SnapCache()[self.name]
 
+    def _installed_snap(self) -> Optional[dict]:
+        """Return what snapd reports for the installed snap, or None if it is not installed.
+
+        This lists the installed snaps from snapd only. Unlike `snap_client`, it never falls back
+        to a snap store lookup for a snap that is not installed.
+        """
+        for installed in snap.SnapClient().get_installed_snaps():
+            if installed.get("name") == self.name:
+                return installed
+        return None
+
     @property
     def snap_version(self) -> Optional[str]:
         """Return the snap version if installed."""
-        client = self.snap_client
-        if client.present:
-            return client.version
-        return None
+        installed = self._installed_snap()
+        if installed is None:
+            return None
+        return str(installed.get("version")) if installed.get("version") else None
 
     def installed_info(self) -> Optional[SnapInfo]:
-        """Return what snapd knows locally about the installed snap, without using the network.
+        """Return what snapd knows locally about the installed snap, without using the store.
 
         Returns:
             The installed revision and confinement, or None if the snap is not installed. The
             revision is None for snaps whose revision is not numeric (e.g. locally sideloaded).
         """
-        client = self.snap_client
-        if not client.present:
+        installed = self._installed_snap()
+        if installed is None:
             return None
-        revision = str(client.revision)
+        revision = str(installed.get("revision"))
         return SnapInfo(
             name=self.name,
             revision=int(revision) if revision.isdigit() else None,
             confinement=(
-                Confinement.CLASSIC if client.confinement == "classic" else Confinement.STRICT
+                Confinement.CLASSIC
+                if installed.get("confinement") == "classic"
+                else Confinement.STRICT
             ),
         )
 

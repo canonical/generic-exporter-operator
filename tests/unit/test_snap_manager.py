@@ -18,6 +18,13 @@ def mock_snap_cache():
 
 
 @pytest.fixture
+def mock_snapd_client():
+    """Mock the snapd client that lists the installed snaps."""
+    with patch("utils.snap.SnapClient") as mock_client:
+        yield mock_client
+
+
+@pytest.fixture
 def mock_snap_add():
     """Mock the snap.add function."""
     with patch("utils.snap.add") as mock_add:
@@ -38,29 +45,22 @@ def mock_ssdlc_logger():
         yield mock_ssdlc_logger
 
 
-def test_snap_version_installed(mock_snap_cache):
+def test_snap_version_installed(mock_snapd_client):
     """Test retrieving snap version when installed."""
-    mock_snap = MagicMock()
-    mock_snap.present = True
-    mock_snap.version = "1.2.3"
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+    mock_snapd_client.return_value.get_installed_snaps.return_value = [
+        {"name": "other-snap", "version": "9.9.9"},
+        {"name": "test-snap", "version": "1.2.3"},
+    ]
 
-    client = SnapClient("test-snap")
-    version = client.snap_version
-
-    assert version == "1.2.3"
+    assert SnapClient("test-snap").snap_version == "1.2.3"
 
 
-def test_snap_version_not_installed(mock_snap_cache):
-    """Test retrieving snap version when not installed."""
-    mock_snap = MagicMock()
-    mock_snap.present = False
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+def test_snap_version_not_installed(mock_snapd_client, mock_snap_cache):
+    """Test that a missing snap has no version and does not query the snap store."""
+    mock_snapd_client.return_value.get_installed_snaps.return_value = []
 
-    client = SnapClient("test-snap")
-    version = client.snap_version
-
-    assert version is None
+    assert SnapClient("test-snap").snap_version is None
+    mock_snap_cache.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -71,24 +71,27 @@ def test_snap_version_not_installed(mock_snap_cache):
         ("x1", "strict", SnapInfo("test-snap", None, Confinement.STRICT)),
     ],
 )
-def test_installed_info(revision, confinement, expected, mock_snap_cache):
-    """Test that installed snap information is read from snapd without using the store."""
-    mock_snap = MagicMock()
-    mock_snap.present = True
-    mock_snap.revision = revision
-    mock_snap.confinement = confinement
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+def test_installed_info(revision, confinement, expected, mock_snapd_client):
+    """Test that installed snap information is read from snapd."""
+    mock_snapd_client.return_value.get_installed_snaps.return_value = [
+        {"name": "test-snap", "revision": revision, "confinement": confinement},
+    ]
 
     assert SnapClient("test-snap").installed_info() == expected
 
 
-def test_installed_info_not_installed(mock_snap_cache):
-    """Test that no information is returned for a snap that is not installed."""
-    mock_snap = MagicMock()
-    mock_snap.present = False
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+def test_installed_info_not_installed(mock_snapd_client, mock_snap_cache):
+    """Test that a snap that is not installed is reported without a snap store lookup.
+
+    `snap.SnapCache()[name]` queries the store for snaps that are not installed, which fails
+    (or is rate limited) when the store is unreachable, so it must not be used here.
+    """
+    mock_snapd_client.return_value.get_installed_snaps.return_value = [
+        {"name": "other-snap", "revision": "1", "confinement": "strict"},
+    ]
 
     assert SnapClient("test-snap").installed_info() is None
+    mock_snap_cache.assert_not_called()
 
 
 def test_install_success(mock_snap_cache, mock_snap_add):
