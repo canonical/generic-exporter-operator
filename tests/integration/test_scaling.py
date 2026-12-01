@@ -9,13 +9,13 @@ from helpers import (
     COS_ENDPOINT,
     JUJU_INFO_ENDPOINT,
     OTCOL_APP,
+    OTCOL_CHANNEL,
     SMARTCTL_EXPORTER_PORT,
     SMARTCTL_SNAP_NAME,
     TIMEOUT,
     UBUNTU_APP_NAME,
     UBUNTU_CHANNEL,
     get_app_unit,
-    otcol_channel,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ def test_deploy(juju: jubilant.Juju, charm: str, app_name: str, base: str) -> No
             "exporter-port": SMARTCTL_EXPORTER_PORT,
         },
     )
-    juju.deploy(OTCOL_APP, channel=otcol_channel(base), base=base)
+    juju.deploy(OTCOL_APP, channel=OTCOL_CHANNEL, base=base)
     juju.deploy(UBUNTU_APP_NAME, channel=UBUNTU_CHANNEL, base=base)
     juju.integrate(f"{app_name}:{COS_ENDPOINT}", f"{OTCOL_APP}:{COS_ENDPOINT}")
     juju.integrate(f"{app_name}:{JUJU_INFO_ENDPOINT}", f"{UBUNTU_APP_NAME}:{JUJU_INFO_ENDPOINT}")

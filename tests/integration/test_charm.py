@@ -14,6 +14,7 @@ from helpers import (
     NODE_EXPORTER_EXPORTER_PORT,
     NODE_EXPORTER_SNAP_NAME,
     OTCOL_APP,
+    OTCOL_CHANNEL,
     SMARTCTL_EXPORTER_PORT,
     SMARTCTL_SNAP_NAME,
     TIMEOUT,
@@ -22,7 +23,6 @@ from helpers import (
     get_app_unit,
     get_snap_revision,
     get_snap_revision_by_channel,
-    otcol_channel,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ def test_deploy(juju: jubilant.Juju, charm: str, app_name: str, base: str) -> No
         base=base,
         config={},
     )
-    juju.deploy(OTCOL_APP, channel=otcol_channel(base), base=base)
+    juju.deploy(OTCOL_APP, channel=OTCOL_CHANNEL, base=base)
     juju.deploy(UBUNTU_APP_NAME, channel=UBUNTU_CHANNEL, base=base)
     juju.integrate(f"{app_name}:{COS_ENDPOINT}", f"{OTCOL_APP}:{COS_ENDPOINT}")
     juju.integrate(f"{app_name}:{JUJU_INFO_ENDPOINT}", f"{UBUNTU_APP_NAME}:{JUJU_INFO_ENDPOINT}")

@@ -15,9 +15,7 @@ UBUNTU_CHANNEL = "latest/stable"
 UBUNTU_APP_NAME = "ubuntu"
 UBUNTU_APP_NAME_2 = "ubuntu-two"
 OTCOL_APP = "opentelemetry-collector"
-OTCOL_CHANNEL = "2/stable"
-# FIXME: the `2/stable` track has no ubuntu@26.04 build; use `0.130/stable` there until it does.
-OTCOL_CHANNEL_UBUNTU_2604 = "0.130/stable"
+OTCOL_CHANNEL = "0.130/stable"
 
 SMARTCTL_SNAP_NAME = "smartctl-exporter"
 SMARTCTL_EXPORTER_PORT = 9633
@@ -44,11 +42,6 @@ VALID_ALERTS_YAML = """groups:
 """
 
 INVALID_ALERTS_YAML = "invalid yaml"
-
-
-def otcol_channel(base: str) -> str:
-    """Return the opentelemetry-collector channel that is published for the given base."""
-    return OTCOL_CHANNEL_UBUNTU_2604 if base == "ubuntu@26.04" else OTCOL_CHANNEL
 
 
 def get_snap_revision(snap_info: Dict[str, Any]) -> Optional[str]:

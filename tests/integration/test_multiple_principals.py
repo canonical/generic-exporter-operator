@@ -19,13 +19,13 @@ from helpers import (
     COS_ENDPOINT,
     JUJU_INFO_ENDPOINT,
     OTCOL_APP,
+    OTCOL_CHANNEL,
     SMARTCTL_EXPORTER_PORT,
     SMARTCTL_SNAP_NAME,
     TIMEOUT,
     UBUNTU_APP_NAME,
     UBUNTU_APP_NAME_2,
     UBUNTU_CHANNEL,
-    otcol_channel,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def test_deploy_multiple_principals(
             "exporter-port": SMARTCTL_EXPORTER_PORT,
         },
     )
-    juju.deploy(OTCOL_APP, channel=otcol_channel(base), base=base)
+    juju.deploy(OTCOL_APP, channel=OTCOL_CHANNEL, base=base)
     juju.deploy(UBUNTU_APP_NAME, channel=UBUNTU_CHANNEL, base=base)
     juju.deploy(app=UBUNTU_APP_NAME_2, charm="ubuntu", channel=UBUNTU_CHANNEL, base=base)
 
