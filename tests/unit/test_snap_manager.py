@@ -204,24 +204,21 @@ def test_ensure_rejected(mock_snap_cache):
         SnapClient("test-snap").ensure(999999)
 
 
-def test_remove_success(mock_snap_cache, mock_snap_remove):
-    """Test successful snap removal."""
-    mock_snap = MagicMock()
-    mock_snap.present = False
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+def test_remove_success(mock_snap_cache, mock_snapd_client, mock_snap_remove):
+    """Test successful snap removal, checked without querying the snap store."""
+    mock_snapd_client.return_value.get_installed_snaps.return_value = []
 
     client = SnapClient("test-snap")
     result = client.remove()
 
     mock_snap_remove.assert_called_once_with("test-snap")
+    mock_snap_cache.assert_not_called()
     assert result is True
 
 
-def test_remove_failure_snap_still_present(mock_snap_cache, mock_snap_remove):
+def test_remove_failure_snap_still_present(mock_snap_cache, mock_snapd_client, mock_snap_remove):
     """Test snap removal failure when snap is still present after removal."""
-    mock_snap = MagicMock()
-    mock_snap.present = True
-    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+    mock_snapd_client.return_value.get_installed_snaps.return_value = [{"name": "test-snap"}]
 
     client = SnapClient("test-snap")
     result = client.remove()

@@ -162,7 +162,8 @@ class SnapClient:
         try:
             snap.remove(self.name)
             logger.info("Removed %s", self.name)
-            return self.snap_client.present is False
+            # The snap cache would look a removed snap up in the store, which can fail.
+            return self._installed_snap() is None
         except snap.SnapError as err:
             logger.error("Failed to remove %s: %s", self.name, err)
         return False
