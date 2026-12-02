@@ -23,6 +23,7 @@ from helpers import (
     get_app_unit,
     get_snap_revision,
     get_snap_revision_by_channel,
+    run_update_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,9 @@ def test_config_basic(juju: jubilant.Juju, app_name: str) -> None:
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -89,7 +92,9 @@ def test_config_snap_source(juju: jubilant.Juju, app_name: str, config_changes: 
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -119,7 +124,9 @@ def test_config_snap_source(juju: jubilant.Juju, app_name: str, config_changes: 
 
     juju.config(app_name, reset=list(config_changes.keys()))
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -139,7 +146,9 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
         },
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -160,7 +169,9 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
         reset=["snap-config", "snap-config-secret"],
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -175,7 +186,7 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
         ),
         (
             {"snap-revision": 999999},
-            "Failed to configure snap: smartctl-exporter. See juju debug-log for details.",
+            "Revision 999999 of snap smartctl-exporter is not available in the snap store.",
         ),
         (
             {"snap-channel": "latest/stable", "snap-revision": 76},
@@ -202,9 +213,18 @@ def test_config_invalid(
     assert current_status_message == expected_message, (
         f"Expected blocked message '{expected_message}', found '{current_status_message}'"
     )
+
+    if "snap-channel" in config_changes:
+        # An update-status must not hide the misconfiguration
+        run_update_status(juju)
+        status = juju.status()
+        assert jubilant.all_blocked(status, app_name), "Unit left blocked state on update-status"
+        assert status.apps[app_name].app_status.message == expected_message
     juju.config(app_name, reset=list(config_changes.keys()))
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -223,7 +243,7 @@ def test_config_invalid_snap(juju: jubilant.Juju, app_name: str) -> None:
 
     current_status_message = juju.status().apps[app_name].app_status.message
     assert current_status_message == (
-        "Could not fetch info for snap non-existent-snap. See juju debug-log for details."
+        "Could not find snap non-existent-snap in the snap store."
     ), f"Expected blocked message for non-existent snap, found '{current_status_message}'"
 
 
@@ -234,13 +254,15 @@ def test_config_change_exporter(juju: jubilant.Juju, app_name: str) -> None:
         {
             "snap-name": NODE_EXPORTER_SNAP_NAME,
             "exporter-port": NODE_EXPORTER_EXPORTER_PORT,
-            "snap-channel": "latest/beta",
+            "snap-channel": "latest/stable",
             "snap-plugs": "hardware-observe,mount-observe,network-observe,system-observe",
         },
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -285,7 +307,9 @@ def test_unset_snap(juju: jubilant.Juju, app_name: str) -> None:
         reset=["snap-plugs"],
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
