@@ -15,7 +15,7 @@ from charms.grafana_agent.v0.cos_agent import COSAgentProvider
 from pydantic import ValidationError
 
 from config import CharmConfig
-from snap_manager import SnapClient
+from snap_manager import SnapClient, SnapRejectedError
 from snap_singleton import SingletonSnapManager
 from utils import (
     Confinement,
@@ -124,9 +124,13 @@ class GenericExporterOperatorCharm(ops.CharmBase):
         try:
             self._validate_config()
             self._check_colocated_units()
-            self._resolve_snap(event)
 
-            if self.conf.snap_name not in self.get_installed_snap_names:
+            will_install = self.conf.snap_name not in self.get_installed_snap_names
+            snap_info = self._resolve_snap(event, will_install)
+            if snap_info is not None:
+                self.conf.snap_revision = snap_info.revision
+
+            if will_install:
                 self._log_and_set_status(ops.MaintenanceStatus("Installing charm resources"))
                 self._remove()
                 self._install()
@@ -176,7 +180,13 @@ class GenericExporterOperatorCharm(ops.CharmBase):
 
         self.singleton_manager.register(self.snap_client.name, self.conf.snap_revision)
 
-        if not self.snap_client.install(self.conf.snap_revision, self.conf.snap_classic):
+        try:
+            installed = self.snap_client.install(self.conf.snap_revision, self.conf.snap_classic)
+        except SnapRejectedError as err:
+            self.singleton_manager.unregister(self.snap_client.name, self.conf.snap_revision)
+            raise CharmConfigError(str(err)) from err
+
+        if not installed:
             # Otherwise the snap stays registered and the next event would skip the install.
             self.singleton_manager.unregister(self.snap_client.name, self.conf.snap_revision)
             raise CharmRetryError(
@@ -237,7 +247,14 @@ class GenericExporterOperatorCharm(ops.CharmBase):
             return
 
         self.snap_client.disable_and_stop()
-        if not self.snap_client.ensure(self.conf.snap_revision, self.conf.snap_classic):
+        try:
+            ensured = self.snap_client.ensure(self.conf.snap_revision, self.conf.snap_classic)
+        except SnapRejectedError as err:
+            self.snap_client.enable_and_start()  # Do not leave the exporter down
+            raise CharmConfigError(str(err)) from err
+
+        if not ensured:
+            self.snap_client.enable_and_start()  # Do not leave the exporter down
             raise CharmRetryError(
                 f"Failed to configure snap: {self.conf.snap_name}. See juju debug-log for details."
             )
@@ -442,15 +459,23 @@ class GenericExporterOperatorCharm(ops.CharmBase):
 
         self.conf = config
 
-    def _resolve_snap(self, event: ops.EventBase) -> None:
-        """Resolve the snap revision and confinement, using the snap store only when required.
+    def _resolve_snap(self, event: ops.EventBase, will_install: bool) -> Optional[SnapInfo]:
+        """Work out the revision and confinement of the snap, using the store only if required.
 
-        The store is needed to install the snap, and to resolve a channel into a revision when
-        configuring. Every other event (e.g. update-status) relies on local snapd data, so a
-        store outage cannot affect a unit that has nothing to download.
+        The store is needed to turn a channel into a revision: when the snap is installed, on
+        every config-changed, and while the unit is blocked, so that a channel that cannot be
+        resolved keeps the unit blocked on every event (e.g. update-status) instead of being
+        forgotten. Otherwise the revision and the confinement that snapd already knows locally
+        are used, so a store outage cannot affect a healthy unit that has nothing to download.
+        A pinned revision never needs the store: snapd validates it when the snap is installed.
 
         Args:
             event: The event being handled.
+            will_install: Whether the snap is going to be installed by this hook.
+
+        Returns:
+            The snap revision and confinement, or None if no snap is configured. The confinement
+            is assumed to be strict if it is unknown, i.e. a pinned revision not installed yet.
 
         Raises:
             CharmConfigError: If the snap does not exist, has no revision on the channel, or
@@ -459,57 +484,55 @@ class GenericExporterOperatorCharm(ops.CharmBase):
                 a CharmError, so the hook fails and Juju retries it.
         """
         snap_client = self.snap_client
-        if snap_client is None:
-            return
-
-        will_install = self.conf.snap_name not in self.get_installed_snap_names
-        will_download = will_install or isinstance(event, ops.ConfigChangedEvent)
+        if snap_client is None or self.conf.snap_name is None:
+            return None
 
         local_info = snap_client.installed_info()
-        need_revision = will_download and self.conf.snap_channel is not None
-        need_confinement = will_download and local_info is None
+        channel = self.conf.snap_channel
+        needs_store = (
+            will_install
+            or local_info is None
+            or isinstance(event, ops.ConfigChangedEvent)
+            or isinstance(self.unit.status, ops.BlockedStatus)
+        )
 
-        snap_info = local_info
-        if need_revision or need_confinement:
-            snap_info = self._lookup_snap_info(need_revision)
-        else:
-            logger.debug("Skipping snap store lookup for %s; not needed.", self.conf.snap_name)
-
-        if need_revision:
-            self.conf.snap_revision = snap_info.revision if snap_info else None
-            if self.conf.snap_revision is None:
+        if channel is not None and needs_store:
+            store_info = self._lookup_snap_info(self.conf.snap_name, channel)
+            if store_info.revision is None:
                 raise CharmConfigError(
                     f"Could not determine revision for snap {self.conf.snap_name} "
-                    f"on channel {self.conf.snap_channel}."
+                    f"on channel {channel}."
                 )
+            snap_info = store_info
+        else:
+            logger.debug("Skipping snap store lookup for %s; not needed.", self.conf.snap_name)
+            snap_info = SnapInfo(
+                name=self.conf.snap_name,
+                revision=(
+                    local_info.revision
+                    if channel is not None and local_info
+                    else self.conf.snap_revision
+                ),
+                confinement=local_info.confinement if local_info else Confinement.STRICT,
+            )
 
-        if (
-            snap_info is not None
-            and snap_info.confinement == Confinement.CLASSIC
-            and not self.conf.snap_classic
-        ):
+        if snap_info.confinement == Confinement.CLASSIC and not self.conf.snap_classic:
             raise CharmConfigError(
                 f"Snap {self.conf.snap_name} requires classic confinement. "
                 "Please enable 'snap-classic'."
             )
+        return snap_info
 
-    def _lookup_snap_info(self, need_revision: bool) -> SnapInfo:
-        """Query the snap store for the configured snap.
-
-        Args:
-            need_revision: Whether to also resolve the configured channel into a revision.
+    def _lookup_snap_info(self, snap_name: str, channel: str) -> SnapInfo:
+        """Query the snap store for the revision of a snap on a channel.
 
         Raises:
             CharmConfigError: If the snap does not exist in the store.
         """
-        assert self.conf.snap_name  # Callers have checked that a snap is configured
-        channel = self.conf.snap_channel if need_revision else None
         try:
-            return get_snap_info(self.conf.snap_name, channel)
+            return get_snap_info(snap_name, channel)
         except SnapNotFoundError as err:
-            raise CharmConfigError(
-                f"Could not find snap {self.conf.snap_name} in the snap store."
-            ) from err
+            raise CharmConfigError(f"Could not find snap {snap_name} in the snap store.") from err
 
 
 if __name__ == "__main__":  # pragma: nocover

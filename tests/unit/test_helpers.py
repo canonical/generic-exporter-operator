@@ -139,6 +139,17 @@ def test_get_snap_info_store_unavailable(mock_snap_client):
     assert mock_snap_client.get_snap_information.call_count == 3
 
 
+@pytest.mark.parametrize("code", [500, 502, 503])
+def test_get_snap_info_retries_server_errors(code, mock_snap_client):
+    """Test that 5xx answers, including snapd being unreachable, are retried."""
+    mock_snap_client.get_snap_information.side_effect = snap.SnapAPIError({}, code, "Error", "")
+
+    with pytest.raises(SnapStoreUnavailableError):
+        get_snap_info("test-snap", "latest/stable")
+
+    assert mock_snap_client.get_snap_information.call_count == 3
+
+
 @pytest.mark.parametrize(
     "side_effect",
     [

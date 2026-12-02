@@ -11,6 +11,7 @@ import pytest
 from ops import testing
 
 from charm import GenericExporterOperatorCharm
+from snap_manager import SnapRejectedError
 from utils import Confinement, SnapInfo, SnapNotFoundError, SnapStoreUnavailableError
 
 CHARM_NAME = "generic-exporter"
@@ -144,7 +145,10 @@ def test_snap_channel_revision_config(
         pass
 
     # Assert
-    mock_get_snap_info.assert_called_once_with("test-snap", expected_channel)
+    if expected_channel:
+        mock_get_snap_info.assert_called_once_with("test-snap", expected_channel)
+    else:
+        mock_get_snap_info.assert_not_called()  # A pinned revision is validated by snapd
     expected_revision = DEFAULT_SNAP_INFO.revision if expected_channel else 42
     assert mgr.charm.conf.snap_revision == expected_revision
 
@@ -247,6 +251,108 @@ def test_store_unavailable_fails_the_hook(
         )
 
     mock_get_snap_info.assert_called_once_with("test-snap", "stable")
+
+
+def test_update_status_stays_blocked_on_unresolved_channel(
+    mock_snap_client,
+    mock_get_snap_info,
+    mock_singleton_snap_manager,
+):
+    """Check that update-status does not hide a channel that config-changed could not resolve."""
+    # Arrange: the snap is installed, then the channel is set to one that is invalid
+    ctx = testing.Context(GenericExporterOperatorCharm)
+    blocked = testing.BlockedStatus(
+        "Could not determine revision for snap test-snap on channel invalid/channel."
+    )
+    mock_snap_client.installed_info.return_value = DEFAULT_SNAP_INFO
+    mock_get_snap_info.return_value = SnapInfo(
+        name="test-snap", revision=None, confinement=Confinement.STRICT
+    )
+    mock_singleton_snap_manager.get_snaps.return_value = [("test-snap", 1)]
+    config = {"snap-name": "test-snap", "exporter-port": 10000, "snap-channel": "invalid/channel"}
+
+    # Act:
+    state_out = ctx.run(ctx.on.update_status(), testing.State(config=config, unit_status=blocked))
+
+    # Assert
+    mock_get_snap_info.assert_called_once_with("test-snap", "invalid/channel")
+    assert state_out.unit_status == blocked
+    mock_snap_client.ensure.assert_not_called()
+
+
+def test_config_changed_resolves_channel_in_the_store(
+    mock_snap_client,
+    mock_check_metrics_endpoint,
+    mock_get_snap_info,
+    mock_singleton_snap_manager,
+):
+    """Check that every config-changed resolves the channel into the revision to apply."""
+    # Arrange:
+    ctx = testing.Context(GenericExporterOperatorCharm)
+    mock_snap_client.installed_info.return_value = DEFAULT_SNAP_INFO
+    mock_get_snap_info.return_value = SnapInfo(
+        name="test-snap", revision=9, confinement=Confinement.STRICT
+    )
+    mock_singleton_snap_manager.get_snaps.return_value = [("test-snap", 1)]
+
+    # Act:
+    state_out = ctx.run(
+        ctx.on.config_changed(),
+        testing.State(
+            relations=[testing.SubordinateRelation(endpoint=COS_AGENT_ENDPOINT_NAME)],
+            resources=[testing.Resource(name="alerts", path="alerts.yaml")],
+            config={
+                "snap-name": "test-snap",
+                "exporter-port": 10000,
+                "snap-channel": "latest/edge",
+            },
+        ),
+    )
+
+    # Assert
+    mock_get_snap_info.assert_called_once_with("test-snap", "latest/edge")
+    mock_snap_client.ensure.assert_called_once_with(9, False)
+    assert state_out.unit_status == testing.ActiveStatus()
+
+
+@pytest.mark.parametrize("event", ["install", "config_changed"])
+def test_snap_rejected_by_snapd_blocks(
+    event,
+    mock_snap_client,
+    mock_get_snap_info,
+    mock_singleton_snap_manager,
+):
+    """Check that a revision snapd refuses blocks the unit instead of failing the hook forever."""
+    # Arrange:
+    ctx = testing.Context(GenericExporterOperatorCharm)
+    error = SnapRejectedError("Revision 999999 of snap test-snap is not available.")
+    mock_snap_client.name = "test-snap"
+    mock_snap_client.install.side_effect = error
+    mock_snap_client.ensure.side_effect = error
+    mock_snap_client.installed_info.return_value = (
+        DEFAULT_SNAP_INFO if event == "config_changed" else None
+    )
+    mock_singleton_snap_manager.get_snaps.return_value = (
+        [("test-snap", 1)] if event == "config_changed" else []
+    )
+
+    # Act:
+    state_out = ctx.run(
+        getattr(ctx.on, event)(),
+        testing.State(
+            resources=[testing.Resource(name="alerts", path="alerts.yaml")],
+            config={"snap-name": "test-snap", "exporter-port": 10000, "snap-revision": 999999},
+        ),
+    )
+
+    # Assert
+    assert state_out.unit_status == testing.BlockedStatus(str(error))
+    mock_get_snap_info.assert_not_called()
+    if event == "install":
+        mock_singleton_snap_manager.unregister.assert_called_once_with("test-snap", 999999)
+    else:
+        # The exporter that was stopped to apply the change is running again
+        mock_snap_client.enable_and_start.assert_called_once_with()
 
 
 def test_snap_not_found(mock_snap_client, mock_get_snap_info, mock_singleton_snap_manager):
@@ -737,7 +843,8 @@ def test_on_config_changed_snap_ensure_failed(
         )
 
     mock_snap_client.ensure.assert_called_once()
-    mock_snap_client.enable_and_start.assert_not_called()
+    # The exporter was stopped before the failure, so it is started again
+    mock_snap_client.enable_and_start.assert_called_once_with()
 
 
 def test_on_config_no_snap(

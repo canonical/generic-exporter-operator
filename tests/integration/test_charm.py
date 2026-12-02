@@ -23,6 +23,7 @@ from helpers import (
     get_app_unit,
     get_snap_revision,
     get_snap_revision_by_channel,
+    run_update_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,10 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
             "Could not determine revision for snap smartctl-exporter on channel invalid/channel.",
         ),
         (
+            {"snap-revision": 999999},
+            "Revision 999999 of snap smartctl-exporter is not available in the snap store.",
+        ),
+        (
             {"snap-channel": "latest/stable", "snap-revision": 76},
             "Invalid configuration: snap-channel and snap-revision cannot both be set",
         ),
@@ -198,6 +203,13 @@ def test_config_invalid(
     assert current_status_message == expected_message, (
         f"Expected blocked message '{expected_message}', found '{current_status_message}'"
     )
+
+    if "snap-channel" in config_changes:
+        # An update-status must not hide the misconfiguration
+        run_update_status(juju)
+        status = juju.status()
+        assert jubilant.all_blocked(status, app_name), "Unit left blocked state on update-status"
+        assert status.apps[app_name].app_status.message == expected_message
     juju.config(app_name, reset=list(config_changes.keys()))
     juju.wait(
         lambda status: jubilant.all_active(status, app_name),

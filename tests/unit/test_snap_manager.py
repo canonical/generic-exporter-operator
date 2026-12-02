@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from charms.operator_libs_linux.v2 import snap
 
-from snap_manager import SnapClient
+from snap_manager import SnapClient, SnapRejectedError
 from utils import Confinement, SnapInfo
 
 
@@ -25,10 +25,13 @@ def mock_snapd_client():
 
 
 @pytest.fixture
-def mock_snap_add():
-    """Mock the snap.add function."""
-    with patch("utils.snap.add") as mock_add:
-        yield mock_add
+def mock_snap_class():
+    """Mock the snap.Snap class used to install a snap that is not installed yet.
+
+    Retries do not sleep.
+    """
+    with patch("snap_manager.snap.Snap") as mock_class, patch("tenacity.nap.time.sleep"):
+        yield mock_class
 
 
 @pytest.fixture
@@ -94,8 +97,8 @@ def test_installed_info_not_installed(mock_snapd_client, mock_snap_cache):
     mock_snap_cache.assert_not_called()
 
 
-def test_install_success(mock_snap_cache, mock_snap_add):
-    """Test successful snap installation."""
+def test_install_success(mock_snap_cache, mock_snap_class):
+    """Test successful snap installation, without looking the snap up in the store."""
     mock_snap = MagicMock()
     mock_snap.present = True
     mock_snap_cache.return_value.__getitem__.return_value = mock_snap
@@ -103,11 +106,14 @@ def test_install_success(mock_snap_cache, mock_snap_add):
     client = SnapClient("test-snap")
     result = client.install(1, classic=False)
 
-    mock_snap_add.assert_called_once_with("test-snap", revision="1", classic=False)
+    mock_snap_class.return_value.ensure.assert_called_once_with(
+        snap.SnapState.Present, classic=False, revision="1"
+    )
+    mock_snap.hold.assert_called_once_with()
     assert result is True
 
 
-def test_install_failure_snap_not_present(mock_snap_cache, mock_snap_add):
+def test_install_failure_snap_not_present(mock_snap_cache, mock_snap_class):
     """Test snap installation failure when snap is not present after installation."""
     mock_snap = MagicMock()
     mock_snap.present = False
@@ -119,15 +125,83 @@ def test_install_failure_snap_not_present(mock_snap_cache, mock_snap_add):
     assert result is False
 
 
-def test_install_failure_snap_error(mock_snap_cache, mock_snap_add):
+def test_install_retries_once(mock_snap_cache, mock_snap_class):
+    """Test that a failed install is attempted again, and no more than once."""
+    mock_snap = MagicMock()
+    mock_snap.present = True
+    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+    ensure = mock_snap_class.return_value.ensure
+    ensure.side_effect = [snap.SnapError("store hiccup"), None]
+
+    assert SnapClient("test-snap").install(1) is True
+    assert ensure.call_count == 2
+
+    ensure.reset_mock()
+    ensure.side_effect = snap.SnapError("store still down")
+
+    assert SnapClient("test-snap").install(1) is False
+    assert ensure.call_count == 2
+
+
+def test_install_failure_snap_error(mock_snap_cache, mock_snap_class):
     """Test snap installation failure with SnapError exception."""
-    mock_snap_add.side_effect = snap.SnapError("Installation failed")
+    mock_snap_class.return_value.ensure.side_effect = snap.SnapError("Installation failed")
     mock_snap_cache.return_value.__getitem__.return_value = MagicMock()
 
     client = SnapClient("test-snap")
     result = client.install(1, classic=False)
 
     assert result is False
+
+
+SNAPD_NOT_AVAILABLE = (
+    "Snap: 'test-snap' -- command ['snap', 'install'] failed!\n"
+    'Stderr:\nerror: snap "test-snap" revision 999999 not available\n'
+    "\nLatest logs:\nsnapd[1]: unrelated\n"
+)
+SNAPD_NEEDS_CLASSIC = (
+    "Snap: 'test-snap' -- command ['snap', 'install'] failed!\n"
+    'Stderr:\nerror: This revision of snap "test-snap" was published using classic '
+    "confinement and thus may perform arbitrary system changes\n"
+)
+
+
+@pytest.mark.parametrize(
+    "message,classic,expected",
+    [
+        (SNAPD_NOT_AVAILABLE, False, "Revision 1 of snap test-snap is not available"),
+        (SNAPD_NEEDS_CLASSIC, False, "requires classic confinement"),
+    ],
+)
+def test_install_rejected_is_not_retried(message, classic, expected, mock_snap_class):
+    """Test that a revision or confinement snapd rejects is reported, not retried."""
+    ensure = mock_snap_class.return_value.ensure
+    ensure.side_effect = snap.SnapError(message)
+
+    with pytest.raises(SnapRejectedError, match=expected):
+        SnapClient("test-snap").install(1, classic=classic)
+
+    assert ensure.call_count == 1
+
+
+def test_install_ignores_unrelated_snapd_logs(mock_snap_class):
+    """Test that only the stderr of the command, not the snapd logs, is used to classify."""
+    message = "failed!\nStderr:\nerror: network unreachable\nLatest logs:\nsnap not found\n"
+    ensure = mock_snap_class.return_value.ensure
+    ensure.side_effect = snap.SnapError(message)
+
+    assert SnapClient("test-snap").install(1) is False
+    assert ensure.call_count == 2
+
+
+def test_ensure_rejected(mock_snap_cache):
+    """Test that a revision snapd rejects when refreshing is reported as rejected."""
+    mock_snap = MagicMock()
+    mock_snap.ensure.side_effect = snap.SnapError(SNAPD_NOT_AVAILABLE)
+    mock_snap_cache.return_value.__getitem__.return_value = mock_snap
+
+    with pytest.raises(SnapRejectedError, match="Revision 999999 of snap test-snap"):
+        SnapClient("test-snap").ensure(999999)
 
 
 def test_remove_success(mock_snap_cache, mock_snap_remove):

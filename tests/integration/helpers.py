@@ -3,6 +3,7 @@
 
 import json
 import re
+import time
 from typing import Any, Dict, Optional, Set
 
 import jubilant
@@ -42,6 +43,13 @@ VALID_ALERTS_YAML = """groups:
 """
 
 INVALID_ALERTS_YAML = "invalid yaml"
+
+
+def run_update_status(juju: jubilant.Juju, interval: str = "5s", wait: int = 20) -> None:
+    """Let the units run update-status at least once, by shortening the hook interval."""
+    juju.model_config({"update-status-hook-interval": interval})
+    time.sleep(wait)
+    juju.model_config(reset="update-status-hook-interval")
 
 
 def get_snap_revision(snap_info: Dict[str, Any]) -> Optional[str]:
