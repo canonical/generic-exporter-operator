@@ -65,7 +65,9 @@ def test_config_basic(juju: jubilant.Juju, app_name: str) -> None:
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -90,7 +92,9 @@ def test_config_snap_source(juju: jubilant.Juju, app_name: str, config_changes: 
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -120,7 +124,9 @@ def test_config_snap_source(juju: jubilant.Juju, app_name: str, config_changes: 
 
     juju.config(app_name, reset=list(config_changes.keys()))
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -140,7 +146,9 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
         },
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -161,7 +169,9 @@ def test_config_snap_config(juju: jubilant.Juju, app_name: str) -> None:
         reset=["snap-config", "snap-config-secret"],
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -212,7 +222,9 @@ def test_config_invalid(
         assert status.apps[app_name].app_status.message == expected_message
     juju.config(app_name, reset=list(config_changes.keys()))
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -248,7 +260,9 @@ def test_config_change_exporter(juju: jubilant.Juju, app_name: str) -> None:
     )
 
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
@@ -293,7 +307,9 @@ def test_unset_snap(juju: jubilant.Juju, app_name: str) -> None:
         reset=["snap-plugs"],
     )
     juju.wait(
-        lambda status: jubilant.all_active(status, app_name),
+        lambda status: (
+            jubilant.all_active(status, app_name) and jubilant.all_agents_idle(status, app_name)
+        ),
         error=jubilant.any_error,
         timeout=TIMEOUT,
     )
