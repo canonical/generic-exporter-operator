@@ -271,13 +271,74 @@ def test_update_status_stays_blocked_on_unresolved_channel(
     mock_singleton_snap_manager.get_snaps.return_value = [("test-snap", 1)]
     config = {"snap-name": "test-snap", "exporter-port": 10000, "snap-channel": "invalid/channel"}
 
-    # Act:
-    state_out = ctx.run(ctx.on.update_status(), testing.State(config=config, unit_status=blocked))
+    # Act: config-changed fails to resolve the channel, update-status must not hide that
+    state = ctx.run(ctx.on.config_changed(), testing.State(config=config))
+    state_out = ctx.run(ctx.on.update_status(), state)
 
     # Assert
-    mock_get_snap_info.assert_called_once_with("test-snap", "invalid/channel")
+    mock_get_snap_info.assert_called_with("test-snap", "invalid/channel")
+    assert mock_get_snap_info.call_count == 2  # Retried on update-status
     assert state_out.unit_status == blocked
     mock_snap_client.ensure.assert_not_called()
+
+
+def test_unrelated_blocked_status_does_not_need_the_store(
+    mock_snap_client,
+    mock_check_metrics_endpoint,
+    mock_get_snap_info,
+    mock_singleton_snap_manager,
+):
+    """Check that a blocked unit that has nothing to resolve does not query the store."""
+    # Arrange: blocked for a reason unrelated to the snap store, with a channel configured
+    ctx = testing.Context(GenericExporterOperatorCharm)
+    blocked = testing.BlockedStatus("Metrics endpoint for test-snap is not reachable.")
+    mock_snap_client.installed_info.return_value = DEFAULT_SNAP_INFO
+    mock_snap_client.check.return_value = True
+    mock_check_metrics_endpoint.return_value = False
+    mock_get_snap_info.side_effect = SnapStoreUnavailableError("store down")
+    mock_singleton_snap_manager.get_snaps.return_value = [("test-snap", 1)]
+
+    # Act:
+    state_out = ctx.run(
+        ctx.on.update_status(),
+        testing.State(
+            relations=[testing.SubordinateRelation(endpoint=COS_AGENT_ENDPOINT_NAME)],
+            config={"snap-name": "test-snap", "exporter-port": 10000, "snap-channel": "stable"},
+            unit_status=blocked,
+        ),
+    )
+
+    # Assert
+    mock_get_snap_info.assert_not_called()
+    assert state_out.unit_status == blocked
+
+
+def test_resolved_channel_is_not_queried_again(
+    mock_snap_client,
+    mock_check_metrics_endpoint,
+    mock_get_snap_info,
+    mock_singleton_snap_manager,
+):
+    """Check that update-status uses the local revision once config-changed resolved a channel."""
+    # Arrange: a config-changed resolves latest/edge, and the store then goes down
+    ctx = testing.Context(GenericExporterOperatorCharm)
+    mock_snap_client.installed_info.return_value = DEFAULT_SNAP_INFO
+    mock_get_snap_info.return_value = DEFAULT_SNAP_INFO
+    mock_singleton_snap_manager.get_snaps.return_value = [("test-snap", 1)]
+    state = testing.State(
+        relations=[testing.SubordinateRelation(endpoint=COS_AGENT_ENDPOINT_NAME)],
+        resources=[testing.Resource(name="alerts", path="alerts.yaml")],
+        config={"snap-name": "test-snap", "exporter-port": 10000, "snap-channel": "latest/edge"},
+    )
+
+    # Act:
+    state = ctx.run(ctx.on.config_changed(), state)
+    mock_get_snap_info.side_effect = SnapStoreUnavailableError("store down")
+    state = ctx.run(ctx.on.update_status(), state)
+
+    # Assert
+    mock_get_snap_info.assert_called_once_with("test-snap", "latest/edge")
+    assert state.unit_status == testing.ActiveStatus()
 
 
 def test_config_changed_resolves_channel_in_the_store(

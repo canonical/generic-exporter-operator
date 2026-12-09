@@ -74,6 +74,7 @@ class GenericExporterOperatorCharm(ops.CharmBase):
         super().__init__(framework)
 
         self.conf = CharmConfig()
+        self.stored.set_default(snap_channel_unresolved=False)
 
         self.framework.observe(self.on.install, self.reconcile)
         self.framework.observe(self.on.config_changed, self.reconcile)
@@ -463,11 +464,12 @@ class GenericExporterOperatorCharm(ops.CharmBase):
         """Work out the revision and confinement of the snap, using the store only if required.
 
         The store is needed to turn a channel into a revision: when the snap is installed, on
-        every config-changed, and while the unit is blocked, so that a channel that cannot be
-        resolved keeps the unit blocked on every event (e.g. update-status) instead of being
-        forgotten. Otherwise the revision and the confinement that snapd already knows locally
-        are used, so a store outage cannot affect a healthy unit that has nothing to download.
-        A pinned revision never needs the store: snapd validates it when the snap is installed.
+        every config-changed, and again on later events only while a configured channel is known
+        to be unresolvable, so that a channel that could not be resolved keeps the unit blocked
+        on every event (e.g. update-status) instead of being forgotten. Otherwise the revision
+        and the confinement that snapd already knows locally are used, so a store outage cannot
+        affect a unit that has nothing to download, whatever its status. A pinned revision never
+        needs the store: snapd validates it when the snap is installed.
 
         Args:
             event: The event being handled.
@@ -489,20 +491,28 @@ class GenericExporterOperatorCharm(ops.CharmBase):
 
         local_info = snap_client.installed_info()
         channel = self.conf.snap_channel
+        channel_unresolved = self.stored.snap_channel_unresolved
         needs_store = (
             will_install
             or local_info is None
             or isinstance(event, ops.ConfigChangedEvent)
-            or isinstance(self.unit.status, ops.BlockedStatus)
+            or (channel is not None and channel_unresolved)
         )
 
         if channel is not None and needs_store:
-            store_info = self._lookup_snap_info(self.conf.snap_name, channel)
-            if store_info.revision is None:
-                raise CharmConfigError(
-                    f"Could not determine revision for snap {self.conf.snap_name} "
-                    f"on channel {channel}."
-                )
+            try:
+                store_info = self._lookup_snap_info(self.conf.snap_name, channel)
+                if store_info.revision is None:
+                    raise CharmConfigError(
+                        f"Could not determine revision for snap {self.conf.snap_name} "
+                        f"on channel {channel}."
+                    )
+            except CharmConfigError:
+                # Keep retrying the channel on later events instead of falling back to the
+                # installed revision and reporting a status that hides the misconfiguration.
+                self.stored.snap_channel_unresolved = True
+                raise
+            self.stored.snap_channel_unresolved = False
             snap_info = store_info
         else:
             logger.debug("Skipping snap store lookup for %s; not needed.", self.conf.snap_name)
